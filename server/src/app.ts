@@ -12,6 +12,7 @@ import profileRoutes from './routes/profile.routes';
 import activityRoutes from './routes/activity.routes';
 import { requestIdMiddleware } from './middlewares/requestId.middleware';
 import { requestLoggingMiddleware } from './middlewares/requestLogging.middleware';
+import { metricsAuthMiddleware } from './middlewares/metricsAuth.middleware';
 import { metricsService } from './services/metrics.service';
 import { readinessService } from './services/readiness.service';
 import { getCorsAllowlist, isDevelopmentLikeEnvironment } from './config/env';
@@ -55,7 +56,7 @@ app.get('/health/ready', async (req, res) => {
   res.status(readiness.ok ? 200 : 503).json({ ...readiness, requestId: req.id });
 });
 
-app.get('/metrics', (req, res) => {
+app.get('/metrics', metricsAuthMiddleware, (req, res) => {
   res.status(200).json({ requestId: req.id, ...metricsService.snapshot() });
 });
 
