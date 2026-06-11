@@ -99,4 +99,16 @@ describe('vercel notifications helpers', () => {
       user_metadata: {},
     })).toBe(false);
   });
+
+  it('NAO promove a admin via user_metadata.role (self-editavel = nao confiavel)', () => {
+    process.env.MENTOR_ADMIN_EMAILS = 'ops@zerobase.dev';
+
+    // user_metadata e gravavel pelo proprio usuario (supabase.auth.updateUser).
+    // Mesmo com role=admin ali, NAO pode ser reconhecido como admin.
+    expect(isNotificationAdminUser({
+      email: 'attacker@zerobase.dev',
+      app_metadata: {},
+      user_metadata: { role: 'admin' },
+    })).toBe(false);
+  });
 });

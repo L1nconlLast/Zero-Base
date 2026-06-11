@@ -34,14 +34,15 @@ export const adminAuthMiddleware = (req: Request, res: Response, next: NextFunct
   const role = getClaimString((claims as Record<string, unknown>).role)?.toLowerCase();
 
   const appMetadata = (claims as Record<string, unknown>).app_metadata as Record<string, unknown> | undefined;
-  const userMetadata = (claims as Record<string, unknown>).user_metadata as Record<string, unknown> | undefined;
 
   const appRole = getClaimString(appMetadata?.role)?.toLowerCase();
-  const userRole = getClaimString(userMetadata?.role)?.toLowerCase();
 
   const allowedEmails = parseAdminEmails();
   const isEmailAllowed = Boolean(email && allowedEmails.includes(email));
-  const isAdminRole = role === 'admin' || appRole === 'admin' || userRole === 'admin';
+  // NAO confiar em user_metadata.role: e gravavel pelo proprio usuario no
+  // Supabase (supabase.auth.updateUser) -> permitiria privilege escalation.
+  // Fontes confiaveis: top-level role + app_metadata.role (service_role) + allowlist.
+  const isAdminRole = role === 'admin' || appRole === 'admin';
 
   if (!isAdminRole && !isEmailAllowed) {
     sendForbidden(req, res, 'Acesso restrito ao admin.');

@@ -235,10 +235,11 @@ export const pickDay1NotificationCopy = (userId: string) =>
 export const isNotificationAdminUser = (user: any): boolean => {
   const email = getClaimString(user?.email)?.toLowerCase();
   const appRole = getClaimString(user?.app_metadata?.role)?.toLowerCase();
-  const userRole = getClaimString(user?.user_metadata?.role)?.toLowerCase();
   const allowedEmails = parseAdminEmails();
 
-  return appRole === 'admin' || userRole === 'admin' || Boolean(email && allowedEmails.includes(email));
+  // user_metadata.role NAO e fonte confiavel (self-editavel no Supabase) ->
+  // evita privilege escalation. Apenas app_metadata.role + allowlist de email.
+  return appRole === 'admin' || Boolean(email && allowedEmails.includes(email));
 };
 
 export const isAuthorizedCronRequest = (req: any): boolean => {
