@@ -1,5 +1,6 @@
 import { isSupabaseConfigured, supabase } from './supabase.client';
 import { offlineSyncService } from './offlineSync.service';
+import { resolveSignedUrls } from './storageUrls';
 import type {
   DerivedGroupRankingRow,
   GroupActivity,
@@ -78,7 +79,10 @@ interface GroupActivityRow {
 
 interface UploadedGroupMessageAttachmentDraft {
   type: GroupAttachmentType;
+  /** URL exibível (assinada/pública) para uso otimista imediato na UI. */
   url: string;
+  /** Path no bucket — é o que se PERSISTE (re-assinado na leitura). */
+  path: string;
   fileName: string;
   mimeType: string;
   sizeInBytes: number;
@@ -253,8 +257,31 @@ class SocialGroupsService {
       // Graceful fallback while the schema migration is not applied.
     }
 
+    // Resolve os valores persistidos (path novo ou URL legada) para signed URLs
+    // exibíveis. Lote único; retrocompat: URLs legadas/externas passam direto.
+    const attachmentStored: Array<string | null> = [];
+    attachmentsByMessageId.forEach((list) => list.forEach((att) => attachmentStored.push(att.url)));
+    const rowAttachmentStored = rows.map((row) => row.attachment_url);
+
+    const [resolvedAttachments, resolvedRows] = await Promise.all([
+      resolveSignedUrls(client, this.attachmentBucket, attachmentStored),
+      resolveSignedUrls(client, this.attachmentBucket, rowAttachmentStored),
+    ]);
+
+    let attachmentCursor = 0;
+    const resolvedAttachmentsByMessageId = new Map<string, GroupMessageAttachment[]>();
+    attachmentsByMessageId.forEach((list, messageId) => {
+      resolvedAttachmentsByMessageId.set(
+        messageId,
+        list.map((att) => ({ ...att, url: resolvedAttachments[attachmentCursor++] || att.url })),
+      );
+    });
+
+    const resolvedRowUrlByMessageId = new Map<string, string | null>();
+    rows.forEach((row, index) => resolvedRowUrlByMessageId.set(row.id, resolvedRows[index] ?? null));
+
     return rows.map((row) => {
-      const attachments = attachmentsByMessageId.get(row.id) || [];
+      const attachments = resolvedAttachmentsByMessageId.get(row.id) || [];
       return {
         id: row.id,
         groupId: row.group_id,
@@ -263,7 +290,7 @@ class SocialGroupsService {
         replyToMessageId: row.reply_to_message_id,
         mentions: mentionsByMessageId.get(row.id) || [],
         attachments,
-        attachmentUrl: attachments[0]?.url || row.attachment_url,
+        attachmentUrl: attachments[0]?.url || resolvedRowUrlByMessageId.get(row.id) || row.attachment_url,
         createdAt: row.created_at,
         updatedAt: row.updated_at,
         deletedAt: row.deleted_at,
@@ -478,12 +505,14 @@ class SocialGroupsService {
     replyToMessageId?: string | null;
   }): Promise<GroupMessage> {
     const localNow = new Date().toISOString();
-    const fallbackAttachmentUrl = payload.attachments?.[0]?.url || payload.attachmentUrl || null;
+    // PERSISTE o path (re-assinado na leitura); EXIBE de forma otimista a URL já obtida.
+    const persistAttachmentRef = payload.attachments?.[0]?.path || payload.attachmentUrl || null;
+    const displayAttachmentUrl = payload.attachments?.[0]?.url || payload.attachmentUrl || null;
     const queuePayload = {
       group_id: payload.groupId,
       user_id: payload.userId,
       content: payload.content,
-      attachment_url: fallbackAttachmentUrl,
+      attachment_url: persistAttachmentRef,
       local_updated_at: localNow,
     };
 
@@ -512,7 +541,7 @@ class SocialGroupsService {
           createdAt: localNow,
           ...attachment,
         })),
-        attachmentUrl: fallbackAttachmentUrl,
+        attachmentUrl: displayAttachmentUrl,
         createdAt: localNow,
         updatedAt: localNow,
         deletedAt: null,
@@ -526,7 +555,7 @@ class SocialGroupsService {
       group_id: payload.groupId,
       user_id: payload.userId,
       content: payload.content,
-      attachment_url: fallbackAttachmentUrl,
+      attachment_url: persistAttachmentRef,
       reply_to_message_id: payload.replyToMessageId || null,
     };
 
@@ -543,7 +572,7 @@ class SocialGroupsService {
           group_id: payload.groupId,
           user_id: payload.userId,
           content: payload.content,
-          attachment_url: fallbackAttachmentUrl,
+          attachment_url: persistAttachmentRef,
         })
         .select('id, group_id, user_id, content, attachment_url, created_at')
         .single();
@@ -588,7 +617,7 @@ class SocialGroupsService {
             createdAt: localNow,
             ...attachment,
           })),
-          attachmentUrl: fallbackAttachmentUrl,
+          attachmentUrl: displayAttachmentUrl,
           createdAt: localNow,
           updatedAt: localNow,
           deletedAt: null,
@@ -625,7 +654,7 @@ class SocialGroupsService {
           (payload.attachments || []).map((attachment) => ({
             message_id: insertedMessage!.id,
             type: attachment.type,
-            url: attachment.url,
+            url: attachment.path,
             file_name: attachment.fileName,
             mime_type: attachment.mimeType,
             size_in_bytes: attachment.sizeInBytes,
@@ -683,6 +712,7 @@ class SocialGroupsService {
     return {
       type: inferAttachmentType(mimeType),
       url: data.publicUrl,
+      path,
       fileName: input.file.name,
       mimeType,
       sizeInBytes: input.file.size,

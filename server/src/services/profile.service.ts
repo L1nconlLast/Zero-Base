@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import { extractStoragePath, resolveSignedUrl } from './storageUrls';
 
 export type ProfileTheme = 'light' | 'dark' | 'system';
 export type ProfileLanguage = 'pt' | 'en' | 'es';
@@ -39,6 +40,12 @@ const avatarBucket = process.env.SUPABASE_AVATAR_BUCKET?.trim() || 'avatars';
 const supabase = supabaseUrl && serviceRoleKey
   ? createClient(supabaseUrl, serviceRoleKey, { auth: { persistSession: false } })
   : null;
+
+/** Normaliza o valor a PERSISTIR em avatar_url: path do bucket, URL externa, ou null. */
+const normalizeAvatarStored = (value: string | null | undefined): string | null => {
+  const ref = extractStoragePath(avatarBucket, value ?? null);
+  return ref.path ?? ref.passthroughUrl;
+};
 
 const toDateOnly = (raw: string | null | undefined): string | null => {
   if (!raw) return null;
@@ -211,13 +218,15 @@ class ProfileService {
       };
     });
 
+    const resolvedAvatarUrl = await resolveSignedUrl(supabase, avatarBucket, profileRes.data?.avatar_url ?? null);
+
     return {
       profile: profileRes.data
         ? {
             displayName: profileRes.data.display_name || '',
             email: profileRes.data.email || '',
             avatarIcon: profileRes.data.avatar_icon || 'brain',
-            avatarUrl: profileRes.data.avatar_url || null,
+            avatarUrl: resolvedAvatarUrl,
             theme: (profileRes.data.theme as ProfileTheme) || 'system',
             language: (profileRes.data.language as ProfileLanguage) || 'pt',
             density: (profileRes.data.density as ProfileDensity) || 'normal',
@@ -282,7 +291,7 @@ class ProfileService {
       email: input.email ?? current?.email ?? null,
       avatar: current?.avatar ?? '🧠',
       avatar_icon: avatarIcon,
-      avatar_url: input.avatarUrl ?? current?.avatar_url ?? null,
+      avatar_url: normalizeAvatarStored(input.avatarUrl ?? current?.avatar_url ?? null),
       theme: input.theme ?? ((current?.theme as ProfileTheme | undefined) || 'system'),
       language: input.language ?? ((current?.language as ProfileLanguage | undefined) || 'pt'),
       density: input.density ?? ((current?.density as ProfileDensity | undefined) || 'normal'),
@@ -305,11 +314,13 @@ class ProfileService {
       throw new Error(`saveProfile failed: ${error.message}`);
     }
 
+    const resolvedSavedAvatarUrl = await resolveSignedUrl(supabase, avatarBucket, data.avatar_url ?? null);
+
     return {
       displayName: data.display_name || '',
       email: data.email || '',
       avatarIcon: data.avatar_icon || 'brain',
-      avatarUrl: data.avatar_url || null,
+      avatarUrl: resolvedSavedAvatarUrl,
       theme: (data.theme as ProfileTheme) || 'system',
       language: (data.language as ProfileLanguage) || 'pt',
       density: (data.density as ProfileDensity) || 'normal',
@@ -396,12 +407,11 @@ class ProfileService {
       throw new Error(`uploadAvatar storage failed: ${uploadError.message}`);
     }
 
-    const { data } = supabase.storage.from(avatarBucket).getPublicUrl(path);
-    const avatarUrl = data.publicUrl;
+    // Persiste o PATH no banco; saveProfile normaliza e devolve a URL assinada
+    // (com fallback público) para exibição imediata.
+    const saved = await this.saveProfile(userId, { avatarUrl: path });
 
-    await this.saveProfile(userId, { avatarUrl });
-
-    return { avatarUrl };
+    return { avatarUrl: saved.avatarUrl };
   }
 }
 
