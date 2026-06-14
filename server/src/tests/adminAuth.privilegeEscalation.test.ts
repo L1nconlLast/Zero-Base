@@ -1,8 +1,10 @@
 import request from 'supertest';
+import express from 'express';
 import { afterEach, beforeEach, describe, it } from 'vitest';
 import { SignJWT } from 'jose';
 
-import { app } from '../app';
+import { authMiddleware } from '../middlewares/auth.middleware';
+import { adminAuthMiddleware } from '../middlewares/adminAuth.middleware';
 
 // ============================================================
 // Regressao de seguranca (OWASP A01 — Broken Access Control):
@@ -10,7 +12,16 @@ import { app } from '../app';
 // pois user_metadata e gravavel pelo proprio usuario no Supabase
 // (supabase.auth.updateUser({ data: { role: 'admin' } })).
 // Fontes confiaveis: app_metadata.role, top-level role, allowlist de email.
+//
+// App isolado: monta authMiddleware + adminAuthMiddleware numa rota /ping de
+// teste, exercitando exatamente a decisao de autorizacao sem depender de
+// rotas/handlers de producao. Producao permanece intocada.
 // ============================================================
+
+const app = express();
+app.get('/ping', authMiddleware, adminAuthMiddleware, (_req, res) => {
+  res.status(200).json({ ok: true });
+});
 
 const ATTACKER_ID = '11111111-1111-4111-8111-111111111111';
 const ADMIN_ID = '22222222-2222-4222-8222-222222222222';
@@ -55,7 +66,7 @@ describe('Admin authorization - privilege escalation', () => {
     });
 
     await request(app)
-      .get('/api/admin/ping')
+      .get('/ping')
       .set('Authorization', `Bearer ${token}`)
       .expect(403);
   });
@@ -68,7 +79,7 @@ describe('Admin authorization - privilege escalation', () => {
     });
 
     await request(app)
-      .get('/api/admin/ping')
+      .get('/ping')
       .set('Authorization', `Bearer ${token}`)
       .expect(200);
   });
